@@ -27,7 +27,6 @@ import android.view.accessibility.AccessibilityEvent;
 import androidx.annotation.AnyThread;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
-import androidx.core.util.Preconditions;
 import androidx.core.view.ViewCompat.FocusDirection;
 import com.facebook.common.logging.FLog;
 import com.facebook.infer.annotation.Assertions;
@@ -662,12 +661,14 @@ public class FabricUIManager
       float maxWidth,
       float minHeight,
       float maxHeight) {
-    SurfaceMountingManager surfaceMountingManager =
-        mMountingManager.getSurfaceManagerEnforced(surfaceId, "prepareTextLayout");
+    // Zepto backport of upstream f71ec1a24e (#55995): the context is only used for its
+    // AssetManager (fonts), so use the application context. A stopped surface's context is
+    // null, which made this throw during commits that race with stopSurface. surfaceId stays
+    // in the signature because the C++ caller still passes it.
     ViewManager textViewManager = mViewManagerRegistry.get(ReactTextViewManager.REACT_CLASS);
 
     return TextLayoutManager.createPreparedLayout(
-        Preconditions.checkNotNull(surfaceMountingManager.getContext()),
+        mReactApplicationContext,
         attributedString,
         paragraphAttributes,
         getYogaSize(minWidth, maxWidth),
