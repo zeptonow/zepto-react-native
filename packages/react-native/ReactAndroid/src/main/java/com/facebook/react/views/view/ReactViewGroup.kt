@@ -504,7 +504,7 @@ public open class ReactViewGroup public constructor(context: Context?) :
       return
     }
 
-    val clippingRect = checkNotNull(clippingRect)
+    val clippingRect = clippingRect ?: return
     calculateClippingRect(this, clippingRect)
     updateClippingToRect(clippingRect, excludedViews)
   }
@@ -538,7 +538,7 @@ public open class ReactViewGroup public constructor(context: Context?) :
       childrenRemovedWhileTransitioning?.contains(child.id) == true
 
   internal fun updateClippingToRect(clippingRect: Rect, excludedViewsSet: Set<Int>? = null) {
-    val childArray = checkNotNull(allChildren)
+    val childArray = allChildren ?: return
     inSubviewClippingLoop = true
     var clippedSoFar = 0
     for (i in 0..<allChildrenCount) {
@@ -563,9 +563,11 @@ public open class ReactViewGroup public constructor(context: Context?) :
         clippedSoFar++
       }
       if (i - clippedSoFar > childCount) {
-        throw IllegalStateException(
+        FLog.e(
+            TAG,
             "Invalid clipping state. i=$i clippedSoFar=$clippedSoFar count=$childCount allChildrenCount=$allChildrenCount recycleCount=$recycleCount  excludedViews=${excludedViewsSet?.size ?: 0}",
         )
+        break
       }
     }
     inSubviewClippingLoop = false
@@ -579,7 +581,7 @@ public open class ReactViewGroup public constructor(context: Context?) :
   ) {
     assertOnUiThread()
 
-    val child = checkNotNull(allChildren?.get(idx))
+    val child = allChildren?.get(idx) ?: return
     val intersects = clippingRect.intersects(child.left, child.top, child.right, child.bottom)
     var needUpdateClippingRecursive = false
 
@@ -589,41 +591,47 @@ public open class ReactViewGroup public constructor(context: Context?) :
     // and position is set prior to removing the view from its listview parent.
     // Otherwise, when view gets re-attached again, i.e when it re-enters the viewport after scroll,
     // it won't be size and located properly.
-    val isAnimating = child.animation?.hasEnded() == false
+    try {
+      val isAnimating = child.animation?.hasEnded() == false
 
-    val shouldSkipView = excludedViewsSet?.contains(child.id) == true
-    if (excludedViewsSet != null) {
-      needUpdateClippingRecursive = true
-    }
-    // We don't want to clip a view that is currently focused at that might break focus navigation
-    if (
-        !intersects &&
-            !isViewClipped(child, idx) &&
-            !isAnimating &&
-            child !== focusedChild &&
-            !shouldSkipView
-    ) {
-      setViewClipped(child, true)
-      // We can try saving on invalidate call here as the view that we remove is out of visible area
-      // therefore invalidation is not necessary.
-      removeViewInLayout(child)
-      needUpdateClippingRecursive = true
-    } else if ((shouldSkipView || intersects) && isViewClipped(child, idx)) {
-      val adjustedIdx = idx - clippedSoFar
-      check(adjustedIdx >= 0)
-      setViewClipped(child, false)
-      addViewInLayout(child, adjustedIdx, defaultLayoutParam, true)
-      invalidate()
-      needUpdateClippingRecursive = true
-    } else if (intersects) {
-      // If there is any intersection we need to inform the child to update its clipping rect
-      needUpdateClippingRecursive = true
-    }
-
-    if (needUpdateClippingRecursive) {
-      if ((child as? ReactClippingViewGroup)?.removeClippedSubviews == true) {
-        child.updateClippingRect(excludedViewsSet)
+      val shouldSkipView = excludedViewsSet?.contains(child.id) == true
+      if (excludedViewsSet != null) {
+        needUpdateClippingRecursive = true
       }
+      // We don't want to clip a view that is currently focused at that might break focus navigation
+      if (
+          !intersects &&
+              !isViewClipped(child, idx) &&
+              !isAnimating &&
+              child !== focusedChild &&
+              !shouldSkipView
+      ) {
+        setViewClipped(child, true)
+        // We can try saving on invalidate call here as the view that we remove is out of visible
+        // area therefore invalidation is not necessary.
+        removeViewInLayout(child)
+        needUpdateClippingRecursive = true
+      } else if ((shouldSkipView || intersects) && isViewClipped(child, idx)) {
+        val adjustedIdx = idx - clippedSoFar
+        check(adjustedIdx >= 0)
+        setViewClipped(child, false)
+        addViewInLayout(child, adjustedIdx, defaultLayoutParam, true)
+        invalidate()
+        needUpdateClippingRecursive = true
+      } else if (intersects) {
+        // If there is any intersection we need to inform the child to update its clipping rect
+        needUpdateClippingRecursive = true
+      }
+
+      if (needUpdateClippingRecursive) {
+        if ((child as? ReactClippingViewGroup)?.removeClippedSubviews == true) {
+          child.updateClippingRect(excludedViewsSet)
+        }
+      }
+    } catch (e: NullPointerException) {
+      FLog.e(TAG, "NullPointerException when executing updateSubviewClipStatus", e)
+    } catch (e: IllegalStateException) {
+      FLog.e(TAG, "IllegalStateException when executing updateSubviewClipStatus", e)
     }
   }
 
@@ -632,8 +640,8 @@ public open class ReactViewGroup public constructor(context: Context?) :
       return
     }
 
-    val clippingRect = checkNotNull(clippingRect)
-    val allChildren = checkNotNull(allChildren)
+    val clippingRect = clippingRect ?: return
+    val allChildren = allChildren ?: return
 
     // do fast check whether intersect state changed
     val intersects =
@@ -749,6 +757,74 @@ public open class ReactViewGroup public constructor(context: Context?) :
   internal fun getChildAtWithSubviewClippingEnabled(index: Int): View? =
       if (index in 0..<allChildrenCount) checkNotNull(allChildren)[index] else null
 
+  /**
+   * Override getChildAt to prevent null child crashes in dispatchGetDisplayList. This handles race
+   * conditions where views are removed from the hierarchy while Android's rendering system is still
+   * traversing them for display list generation.
+   *
+   * Fixes crashes:
+   * - IllegalStateException: ReactViewGroup contains null child at index X
+   * - NullPointerException: Attempt to read from field 'int android.view.View.mViewFlags'
+   */
+  override fun getChildAt(index: Int): View {
+    try {
+      // Validate index bounds
+      if (index < 0 || index >= childCount) {
+        return crashSafePlaceholderChild
+      }
+
+      var child: View? = super.getChildAt(index)
+
+      // Additional safety check for null children during concurrent modifications
+      val backupChildren = allChildren
+      if (child == null && _removeClippedSubviews && backupChildren != null) {
+        // Try to get from backup array if available and index is valid
+        if (index < allChildrenCount) {
+          child = backupChildren[index]
+          if (child != null) {
+            FLog.w(TAG, "getChildAt recovered null child from mAllChildren at index: $index")
+          }
+        }
+      }
+
+      // Fall back to a safe placeholder if still null for a valid index (concurrent removal race).
+      if (child == null) {
+        FLog.w(
+            TAG,
+            "getChildAt returning placeholder for index: $index childCount: $childCount" +
+                " removeClippedSubviews: $_removeClippedSubviews")
+        return crashSafePlaceholderChild
+      }
+
+      return child
+    } catch (e: IndexOutOfBoundsException) {
+      FLog.e(TAG, "Error getting child at index $index childCount: $childCount", e)
+      return crashSafePlaceholderChild
+    } catch (e: NullPointerException) {
+      FLog.e(TAG, "Error getting child at index $index childCount: $childCount", e)
+      return crashSafePlaceholderChild
+    }
+  }
+
+  // Returned by getChildAt only on the rare race / out-of-bounds path so callers — including
+  // third-party libs (gesture-handler, screens, …) that assume a non-null child — never NPE during
+  // concurrent child removal. Covariant non-null return keeps the platform contract intact.
+  private val crashSafePlaceholderChild: View by lazy { View(context) }
+
+  /**
+   * Override getChildCount to add safety during concurrent modifications. Ensures the count is
+   * always valid and prevents crashes in display list traversal.
+   */
+  override fun getChildCount(): Int {
+    return try {
+      // Validate the count is non-negative
+      max(0, super.getChildCount())
+    } catch (e: Exception) {
+      FLog.e(TAG, "Error getting child count", e)
+      0
+    }
+  }
+
   internal fun addViewWithSubviewClippingEnabled(
       child: View,
       index: Int,
@@ -825,7 +901,24 @@ public open class ReactViewGroup public constructor(context: Context?) :
    * @return `true` if the view has been removed from the ViewGroup.
    */
   private fun isViewClipped(view: View?, index: Int?): Boolean {
-    val view = checkNotNull(view)
+    if (view == null) {
+      // zepto: `allChildren` can hold a null below `allChildrenCount` while a clipping loop is
+      // running — `removeFromArray` nulls the tail slot and decrements the count, but the loops in
+      // `updateClippingToRect` / `updateSubviewClipStatus` iterate over a range snapshotted at
+      // entry. A missing entry has no attached view, so report it as clipped: that keeps the
+      // `clippedSoFar` -> attached-index mapping correct, and matches `updateSubviewClipStatus`,
+      // which already skips null entries. Previously this was `checkNotNull(view)`, which turned
+      // the inconsistency into a fatal IllegalStateException.
+      if (index != null) {
+        logSoftException(
+            ReactSoftExceptionLogger.Categories.RVG_IS_VIEW_CLIPPED,
+            ReactNoCrashSoftException(
+                "Null view in allChildren: index=$index allChildrenCount=$allChildrenCount childCount=$childCount"
+            ),
+        )
+      }
+      return true
+    }
     val tag = view.getTag(R.id.view_clipped)
     if (tag != null) {
       return tag as Boolean
@@ -969,23 +1062,28 @@ public open class ReactViewGroup public constructor(context: Context?) :
   }
 
   override fun draw(canvas: Canvas) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && needsIsolatedLayer(this)) {
-      // Check if the view is a stacking context and has children, if it does, do the rendering
-      // offscreen and then composite back. This follows the idea of group isolation on blending
-      // https://www.w3.org/TR/compositing-1/#isolationblending
+    // PATCH (PR#17): guard display-list generation (dispatchGetDisplayList) against NPE
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && needsIsolatedLayer(this)) {
+        // Check if the view is a stacking context and has children, if it does, do the rendering
+        // offscreen and then composite back. This follows the idea of group isolation on blending
+        // https://www.w3.org/TR/compositing-1/#isolationblending
 
-      val overflowInset = overflowInset
-      canvas.saveLayer(
-          overflowInset.left.toFloat(),
-          overflowInset.top.toFloat(),
-          (width + -overflowInset.right).toFloat(),
-          (height + -overflowInset.bottom).toFloat(),
-          null,
-      )
-      super.draw(canvas)
-      canvas.restore()
-    } else {
-      super.draw(canvas)
+        val overflowInset = overflowInset
+        canvas.saveLayer(
+            overflowInset.left.toFloat(),
+            overflowInset.top.toFloat(),
+            (width + -overflowInset.right).toFloat(),
+            (height + -overflowInset.bottom).toFloat(),
+            null,
+        )
+        super.draw(canvas)
+        canvas.restore()
+      } else {
+        super.draw(canvas)
+      }
+    } catch (e: NullPointerException) {
+      // NPE from dispatchGetDisplayList during draw/updateDisplayListIfDirty
     }
   }
 
@@ -993,43 +1091,77 @@ public open class ReactViewGroup public constructor(context: Context?) :
     if (_overflow != Overflow.VISIBLE || getTag(R.id.filter) != null) {
       clipToPaddingBox(this, canvas)
     }
-    super.dispatchDraw(canvas)
+    // PATCH (PR#17): Fabric may remove a child while the render thread traverses -> NPE/IllegalState
+    try {
+      super.dispatchDraw(canvas)
+    } catch (e: NullPointerException) {
+      if (e.message?.contains("mViewFlags") == true) {
+        return
+      }
+      throw e
+    } catch (e: IllegalStateException) {
+      if (e.message?.contains("null child") == true) {
+        return
+      }
+      throw e
+    }
   }
 
-  override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
-    val drawWithZ = child.elevation > 0
-
-    if (drawWithZ) {
-      enableZ(canvas, true)
-    }
-
-    var mixBlendMode: BlendMode? = null
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      mixBlendMode = child.getTag(R.id.mix_blend_mode) as? BlendMode
-      if (mixBlendMode != null) {
-        val p = Paint()
-        p.blendMode = mixBlendMode
-        val overflowInset = overflowInset
-        canvas.saveLayer(
-            overflowInset.left.toFloat(),
-            overflowInset.top.toFloat(),
-            (width + -overflowInset.right).toFloat(),
-            (height + -overflowInset.bottom).toFloat(),
-            p,
-        )
+  override fun drawChild(canvas: Canvas, child: View?, drawingTime: Long): Boolean {
+    // PATCH (PR#17): null-child guard + swallow draw exceptions (Fabric removed child mid-traverse)
+    try {
+      if (child == null) {
+        FLog.w(TAG, "drawChild called with null child, skipping draw")
+        return false
       }
-    }
 
-    val result = super.drawChild(canvas, child, drawingTime)
+      val drawWithZ = child.elevation > 0
 
-    if (mixBlendMode != null) {
-      canvas.restore()
-    }
+      if (drawWithZ) {
+        enableZ(canvas, true)
+      }
 
-    if (drawWithZ) {
-      enableZ(canvas, false)
+      var mixBlendMode: BlendMode? = null
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        mixBlendMode = child.getTag(R.id.mix_blend_mode) as? BlendMode
+        if (mixBlendMode != null) {
+          val p = Paint()
+          p.blendMode = mixBlendMode
+          val overflowInset = overflowInset
+          canvas.saveLayer(
+              overflowInset.left.toFloat(),
+              overflowInset.top.toFloat(),
+              (width + -overflowInset.right).toFloat(),
+              (height + -overflowInset.bottom).toFloat(),
+              p,
+          )
+        }
+      }
+
+      val result = super.drawChild(canvas, child, drawingTime)
+
+      if (mixBlendMode != null) {
+        canvas.restore()
+      }
+
+      if (drawWithZ) {
+        enableZ(canvas, false)
+      }
+      return result
+    } catch (e: Exception) {
+      return false
     }
-    return result
+  }
+
+  // PATCH (PR#17): firebase crash fix — guard visibility propagation
+  override fun dispatchVisibilityChanged(changedView: View, visibility: Int) {
+    try {
+      super.dispatchVisibilityChanged(changedView, visibility)
+    } catch (e: NullPointerException) {
+      FLog.w(TAG, "Safe dispatchVisibilityChanged: ${e.message}")
+    } catch (e: IndexOutOfBoundsException) {
+      FLog.w(TAG, "Safe dispatchVisibilityChanged: ${e.message}")
+    }
   }
 
   public fun setOpacityIfPossible(opacity: Float) {

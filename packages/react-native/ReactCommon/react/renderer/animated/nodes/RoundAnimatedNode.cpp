@@ -32,6 +32,10 @@ void RoundAnimatedNode::update() {
   auto node = manager_->getAnimatedNode<ValueAnimatedNode>(inputNodeTag_);
   react_native_assert(
       node && "Illegal node ID set as an input for Animated.round node");
+  // zepto: the assert is compiled out in release, so a missing node was a null dereference.
+  if (node == nullptr) {
+    return;
+  }
   setRawValue(round(node->getValue() / nearest_) * nearest_);
 }
 
