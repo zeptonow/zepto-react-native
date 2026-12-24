@@ -22,6 +22,10 @@ void AdditionAnimatedNode::update() {
     const auto node = manager_->getAnimatedNode<ValueAnimatedNode>(tag);
     react_native_assert(
         node && "Invalid node tag set as input for AdditionAnimatedNode");
+    // zepto: the assert is compiled out in release, so a missing node was a null dereference.
+    if (node == nullptr) {
+      continue;
+    }
     rawValue += node->getValue();
   }
   setRawValue(rawValue);

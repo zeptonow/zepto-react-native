@@ -309,13 +309,14 @@ internal constructor(
       return
     }
 
-    val parentView = parentViewState.view
-    checkNotNull(parentView) { "Unable to find parentView for tag $parentTag" }
+    // zepto: never throw on the mount path, a missing or wrong parent skips the insert.
+    val parentView = parentViewState.view ?: return
     if (parentView !is ViewGroup) {
-      val message =
-          "Unable to add a view into a non-ViewGroup ${parentView.javaClass.simpleName} when inserting [$tag] into parent [$parentTag]"
-      FLog.e(TAG, message)
-      throw IllegalStateException(message)
+      FLog.e(
+          TAG,
+          "Unable to add a view into a non-ViewGroup ${parentView.javaClass.simpleName} when inserting [$tag] into parent [$parentTag]",
+      )
+      return
     }
 
     val viewState = getNullableViewState(tag)
@@ -326,8 +327,7 @@ internal constructor(
       )
       return
     }
-    val view = viewState.view
-    checkNotNull(view) { "Unable to find view for viewState $viewState and tag $tag" }
+    val view = viewState.view ?: return
 
     // Display children before inserting
     if (SHOW_CHANGED_VIEW_HIERARCHIES) {
@@ -372,16 +372,12 @@ internal constructor(
     try {
       getViewGroupManager(parentViewState).addView(parentView, view, index)
     } catch (e: IllegalStateException) {
-      // Wrap error with more context for debugging
-      throw IllegalStateException(
-          ("addViewAt: failed to insert view [$tag] into parent [$parentTag] at index $index"),
-          e,
-      )
+      // zepto: log instead of rethrowing
+      FLog.e(TAG, "addViewAt: failed to insert view [$tag] into parent [$parentTag] at index $index", e)
+      return
     } catch (e: IndexOutOfBoundsException) {
-      throw IllegalStateException(
-          ("addViewAt: failed to insert view [$tag] into parent [$parentTag] at index $index"),
-          e,
-      )
+      FLog.e(TAG, "addViewAt: failed to insert view [$tag] into parent [$parentTag] at index $index", e)
+      return
     }
 
     // Display children after inserting
@@ -428,8 +424,7 @@ internal constructor(
       return
     }
 
-    val parentView = parentViewState.view
-    checkNotNull(parentView) { "Unable to find parentView for tag $parentTag" }
+    val parentView = parentViewState.view ?: return
     if (parentView !is ViewGroup) {
       ReactSoftExceptionLogger.logSoftException(
           TAG,
@@ -518,10 +513,13 @@ internal constructor(
 
       logViewHierarchy(parentView, true)
 
-      throw IllegalStateException(
+      // zepto: log instead of rethrowing. Seen with react-native-maps throwing from removeViewAt.
+      FLog.e(
+          TAG,
           "Cannot remove child at index $actualIndex from parent ViewGroup [${parentView.id}], only $childCount children in parent. Warning: childCount may be incorrect!",
           e,
       )
+      return
     }
 
     // Display children after deleting any
@@ -676,7 +674,8 @@ internal constructor(
     }
 
     val view: View = viewState.view ?: return
-    checkNotNull(viewState.viewManager).updateProperties(view, viewState.currentProps)
+    val viewManager = viewState.viewManager ?: return
+    viewManager.updateProperties(view, viewState.currentProps)
   }
 
   /**
@@ -698,9 +697,10 @@ internal constructor(
     if (isStopped) {
       return
     }
+    val context = context ?: return
     viewManagerRegistry
         ?.get(componentName)
-        ?.experimental_prefetchResources(surfaceId, checkNotNull(context), params)
+        ?.experimental_prefetchResources(surfaceId, context, params)
   }
 
   @Deprecated("")
@@ -890,9 +890,8 @@ internal constructor(
       return
     }
 
-    val viewToUpdate = checkNotNull(viewState.view) { "Unable to find View for tag: $reactTag" }
-    val viewManager =
-        checkNotNull(viewState.viewManager) { "Unable to find ViewManager for view: $viewState" }
+    val viewToUpdate = viewState.view ?: return
+    val viewManager = viewState.viewManager ?: return
 
     // noinspection unchecked
     viewManager.setPadding(viewToUpdate, left, top, right, bottom)
@@ -925,8 +924,7 @@ internal constructor(
       return
     }
 
-    val viewToUpdate = viewState.view
-    checkNotNull(viewToUpdate) { "Unable to find View for tag: $reactTag" }
+    val viewToUpdate = viewState.view ?: return
 
     if (viewToUpdate is ReactOverflowViewWithInset) {
       (viewToUpdate as ReactOverflowViewWithInset).setOverflowInset(
@@ -957,9 +955,8 @@ internal constructor(
     val prevStateWrapper = viewState.stateWrapper
     viewState.stateWrapper = stateWrapper
 
-    val viewManager =
-        checkNotNull(viewState.viewManager) { "Unable to find ViewManager for tag: $reactTag" }
-    val view = checkNotNull(viewState.view)
+    val viewManager = viewState.viewManager ?: return
+    val view = viewState.view ?: return
 
     val extraData = viewManager.updateState(view, viewState.currentProps, stateWrapper)
     if (extraData != null) {
